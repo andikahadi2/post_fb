@@ -338,6 +338,22 @@ try {
     assert.strictEqual(again.code, 0, again.out);
     assert.ok(!again.routes.includes("metrics"), "metrik tidak boleh diambil dua kali");
   });
+
+  check("e2e: metrik ditolak karena izin (#10) -> tidak ditandai permanen, berhenti setelah 1 percobaan, posting tetap jalan", () => {
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    writeFileSync(HISTORY, JSON.stringify([
+      { date: old, topic: "L1", photoId: "y1", postId: "1_1" },
+      { date: old, topic: "L2", photoId: "y2", postId: "1_2" },
+    ]));
+    const r = run({ ...base, "unsplash:electric SUV": { body: [photo("p10", "Hadi")] }, metrics: { status: 400, body: { error: { code: 10, message: "perlu izin" } } } });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /izin\/token Facebook belum cukup/);
+    assert.strictEqual(r.routes.filter((x) => x === "metrics").length, 1);
+    const h = history();
+    assert.strictEqual(h[0].metrics, undefined);
+    assert.strictEqual(h[1].metrics, undefined);
+    assert.ok(r.routes.includes("fb"));
+  });
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

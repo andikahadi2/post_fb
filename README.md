@@ -47,3 +47,6 @@ Format dipilih berdasarkan data: format yang belum punya 2 posting terukur dicob
 `npm run dashboard` lalu buka http://127.0.0.1:3000 (ganti port lewat `DASHBOARD_PORT`).
 Menampilkan status run terakhir (sukses/gagal), total & posting hari ini, jadwal berikutnya, riwayat posting dengan link ke Facebook, status konfigurasi, dan log terbaru; refresh otomatis tiap 30 detik.
 Read-only dan hanya listen di localhost (tanpa autentikasi, jangan diekspos ke internet). Jam jadwal di dashboard (`SCHEDULE_HOURS` di `dashboard.js`) harus sama dengan jadwal cron.
+
+## Izin untuk metrik (pembelajaran format caption)
+Reaksi dan komentar baru terbaca kalau token punya izin `pages_read_user_content` (atau app punya fitur "Page Public Content Access"); `shares` sudah terbaca dengan izin bawaan. Selama izin belum ada, metrik dilewati dengan peringatan di log dan dicoba lagi di run berikutnya (tidak ditandai error permanen), dan pemilihan format caption jatuh ke acak. Untuk menambah izin: buat user token baru di Graph API Explorer dengan izin itu, lalu `npm run fb-token -- <USER_TOKEN>`.
