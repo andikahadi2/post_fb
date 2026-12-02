@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { parseHeadlines, parseItems } from "./topics.js";
 import { nextRun, parseLog } from "./dashboard.js";
 import { CAPTION_FORMATS, catchupDue, engagementScore, fallbackCaption, kpiPromptContext, parseAiReply, parseCandidates, parseScores, pickBestCandidate, pickFormat } from "./post.js";
+import { bestHour, bestOf, classifyTopic, escalation, escalationLine, hookStyle, imageType, learnPromptContext, learnReportLines, learnStats, learningSummary, missStreak, pickHookStyle } from "./learn.js";
 import { SMALL_REACH, SMALL_SCORE, captionExamples, formatKpiReport, judgePost, kpiByMetric, kpiStatus, kpiSummary, kpiTargets, kpiTrend } from "./kpi.js";
 
 let passed = 0;
@@ -313,6 +314,212 @@ check("kpiPromptContext: metrik utama reach; lowData -> fokus hook & pertanyaan 
   assert.doesNotMatch(low, /TARGET HARI INI/);
 });
 
+// --- Unit: belajar per atribut (learn.js) ---
+
+check("classifyTopic: tiap kategori, prioritas, case-insensitive, default lainnya", () => {
+  const c = classifyTopic;
+  assert.strictEqual(c("Mobil LISTRIK baru"), "listrik");
+  assert.strictEqual(c("EV dan baterai solid state"), "listrik");
+  assert.strictEqual(c("Toyota hybrid laris"), "listrik");
+  assert.strictEqual(c("Harga Avanza turun, ada promo"), "harga");
+  assert.strictEqual(c("Diskon pajak kendaraan Rp 5 juta"), "harga");
+  assert.strictEqual(c("Tips merawat AC mobil"), "tips");
+  assert.strictEqual(c("Cara hemat BBM"), "tips");
+  assert.strictEqual(c("Servis berkala yang sering dilewatkan"), "tips");
+  assert.strictEqual(c("Honda PCX terbaru"), "motor");
+  assert.strictEqual(c("Sepeda motor matic favorit"), "motor");
+  assert.strictEqual(c("Pabrikan akhiri produksi sedan"), "industri");
+  assert.strictEqual(c("Regulasi baru, penjualan anjlok, ada PHK"), "industri");
+  assert.strictEqual(c("Peluncuran SUV generasi baru"), "model");
+  assert.strictEqual(c("Toyota meluncur dengan model baru"), "model");
+  assert.strictEqual(c("Berita A"), "lainnya");
+  assert.strictEqual(c(undefined), "lainnya");
+  // prioritas: listrik > harga > tips > motor > industri > model
+  assert.strictEqual(c("Harga motor listrik"), "listrik");
+  assert.strictEqual(c("Tips murah merawat motor"), "harga");
+  assert.strictEqual(c("Tips motor hemat"), "tips");
+  assert.strictEqual(c("Motor baru meluncur"), "motor");
+  assert.strictEqual(c("Produksi model baru dimulai"), "industri");
+  assert.strictEqual(c("Evaluasi dealer"), "lainnya"); // "ev" hanya sebagai kata utuh
+});
+
+check("hookStyle: pertanyaan > angka > kontras > pernyataan, dari baris pertama saja", () => {
+  assert.strictEqual(hookStyle("Siap beralih ke mobil listrik?\nIni 3 alasannya"), "pertanyaan");
+  assert.strictEqual(hookStyle("Harga naik 15% tahun ini"), "angka");
+  assert.strictEqual(hookStyle("Mobil bensin vs hybrid, pilih mana"), "kontras");
+  assert.strictEqual(hookStyle("Irit tapi lemot"), "kontras");
+  assert.strictEqual(hookStyle("Padahal sudah mahal"), "kontras");
+  assert.strictEqual(hookStyle("Mobil listrik makin merajai jalanan"), "pernyataan");
+  assert.strictEqual(hookStyle("\n  Baris pertama pernyataan\nBaris dua ada 5 angka dan apa?"), "pernyataan"); // baris kosong dilewati
+  assert.strictEqual(hookStyle("Mobil atau motor?"), "pertanyaan"); // ? menang atas kontras
+  assert.strictEqual(hookStyle("Tapi apa 2 tapi"), "angka");
+  assert.strictEqual(hookStyle(""), null);
+  assert.strictEqual(hookStyle(undefined), null);
+});
+
+check("imageType: interior / showroom / jalan / bengkel / kendaraan, case-insensitive", () => {
+  assert.strictEqual(imageType("car dashboard, steering wheel"), "interior");
+  assert.strictEqual(imageType("Cockpit"), "interior");
+  assert.strictEqual(imageType("Nissan car, electric SUV, car showroom"), "showroom");
+  assert.strictEqual(imageType("car dealership"), "showroom");
+  assert.strictEqual(imageType("highway, SUV"), "jalan");
+  assert.strictEqual(imageType("car on road"), "jalan");
+  assert.strictEqual(imageType("auto repair, car parts"), "bengkel");
+  assert.strictEqual(imageType("workshop"), "bengkel");
+  assert.strictEqual(imageType("electric SUV, charging station"), "kendaraan");
+  assert.strictEqual(imageType("interior, road"), "interior"); // prioritas
+  assert.strictEqual(imageType("broadway"), "kendaraan"); // "road" hanya kata utuh
+  assert.strictEqual(imageType(""), null);
+  assert.strictEqual(imageType(undefined), null);
+});
+
+// 4 posting terukur (skor): tips x3 (satu entri lama tanpa field baru), harga x1.
+const learnHist = [
+  measured(300, 10, { topicCategory: "tips", hookStyle: "angka", imageType: "interior", hour: 19 }),
+  measured(250, 30, { topicCategory: "tips", hookStyle: "angka", imageType: "interior", hour: 19 }),
+  measured(200, 100, { topicCategory: "harga", hookStyle: "pertanyaan", imageType: "jalan", hour: 7 }),
+  { date: new Date(2026, 0, 3, 7, 0).toISOString(), topic: "Tips merawat AC", caption: "5 cara hemat", metrics: { score: 20 } }, // entri lama
+  { date: ago(100), topic: "Belum diukur", topicCategory: "model" }, // tanpa metrik: diabaikan
+];
+const byKey = (list) => Object.fromEntries(list.map((e) => [e.key, [e.n, e.avg]]));
+
+check("learnStats: avg & n per atribut dari posting terukur; entri lama dihitung dari topic/caption/date", () => {
+  const s = learnStats(learnHist);
+  assert.strictEqual(s.metric, "score");
+  assert.deepStrictEqual(byKey(s.topicCategory), { tips: [3, 20], harga: [1, 100] });
+  assert.deepStrictEqual(byKey(s.hookStyle), { angka: [3, 20], pertanyaan: [1, 100] });
+  assert.deepStrictEqual(byKey(s.imageType), { interior: [2, 20], jalan: [1, 100] }); // entri lama tanpa keyword: dilewati
+  assert.deepStrictEqual(byKey(s.hour), { 19: [2, 20], 7: [2, 60] });
+  assert.deepStrictEqual(learnStats([], "reach").topicCategory, []);
+  assert.deepStrictEqual(learnStats(learnHist, "reach").hookStyle, []); // tanpa reach: tidak ada posting terukur
+});
+
+check("learnStats: metrik utama = reach kalau ada, else score", () => {
+  const h = [withReach(100, 1, 500, { hookStyle: "angka" }), measured(50, 999, { hookStyle: "angka" })];
+  assert.deepStrictEqual(byKey(learnStats(h).hookStyle), { angka: [1, 500] });
+  assert.strictEqual(learnStats(h, "score").hookStyle[0].avg, 500); // (1 + 999) / 2
+});
+
+check("bestOf: hanya key terpercaya (n>=2); seri / semua nol / tanpa data -> null", () => {
+  const s = learnStats(learnHist);
+  assert.strictEqual(bestOf(s, "topicCategory"), "tips"); // harga avg 100 tapi n=1: belum terpercaya
+  assert.strictEqual(bestOf(s, "hookStyle"), "angka");
+  assert.strictEqual(bestOf(s, "imageType"), "interior");
+  assert.strictEqual(bestOf(s, "hour"), 7);
+  const st = (list) => ({ x: list.map(([key, n, avg]) => ({ key, n, avg })) });
+  assert.strictEqual(bestOf(st([["a", 2, 5], ["b", 3, 5]]), "x"), null); // seri
+  assert.strictEqual(bestOf(st([["a", 2, 0], ["b", 2, 0]]), "x"), null); // semua nol
+  assert.strictEqual(bestOf(st([["a", 1, 9], ["b", 1, 3]]), "x"), null); // tidak ada yang terpercaya
+  assert.strictEqual(bestOf(st([["a", 2, 5], ["b", 2, 9], ["c", 5, 9]]), "x"), null); // puncak seri
+  assert.strictEqual(bestOf(st([["a", 2, 5], ["b", 2, 9], ["c", 1, 99]]), "x"), "b");
+  assert.strictEqual(bestOf({}, "x"), null);
+  assert.strictEqual(bestOf({ topicCategory: [{ key: "lainnya", n: 5, avg: 9 }] }, "topicCategory"), null); // keranjang sisa tidak informatif
+});
+
+check("bestHour: butuh >=2 jam berbeda dengan n>=2; hanya informasi", () => {
+  assert.deepStrictEqual(bestHour(learnStats(learnHist)), { hour: 7, avg: 60 });
+  const satuJam = [measured(100, 5, { hour: 19 }), measured(50, 9, { hour: 19 })];
+  assert.strictEqual(bestHour(learnStats(satuJam)), null);
+  const jamNol = [measured(100, 5, { hour: 19 }), measured(90, 5, { hour: 19 }), measured(80, 9, { hour: 7 }), measured(70, 1, { hour: 8 })];
+  assert.strictEqual(bestHour(learnStats(jamNol)), null); // jam 7 dan 8 baru n=1; hanya satu jam terpercaya
+  assert.strictEqual(bestHour({}), null);
+});
+
+// Riwayat dengan n sampel per gaya hook: skor pertanyaan 5, angka 20, kontras 50, pernyataan 5.
+const hookHist = (skip = []) => Object.entries({ pertanyaan: 5, angka: 20, kontras: 50, pernyataan: 5 })
+  .flatMap(([s, v]) => (skip.includes(s) ? [] : [measured(300, v, { hookStyle: s }), measured(250, v, { hookStyle: s })]));
+
+check("pickHookStyle: tanpa data acak; yang belum n>=2 dicoba dulu; lalu 75% terbaik / 25% acak", () => {
+  assert.strictEqual(pickHookStyle([], () => 0), "pertanyaan");
+  assert.strictEqual(pickHookStyle([], () => 0.99), "pernyataan");
+  assert.strictEqual(pickHookStyle(hookHist(["pernyataan"]), () => 0.9), "pernyataan"); // satu-satunya yang belum teruji
+  assert.strictEqual(pickHookStyle([...hookHist(["angka"]), measured(1, 99, { hookStyle: "angka" })], () => 0.9), "angka"); // n=1 masih belum
+  assert.strictEqual(pickHookStyle(hookHist(), () => 0.9), "kontras"); // exploit: rata-rata tertinggi
+  assert.strictEqual(pickHookStyle(hookHist(), () => 0.1), "pertanyaan"); // explore: acak
+  assert.strictEqual(pickHookStyle([{ hookStyle: "angka" }, { hookStyle: "angka", metrics: { error: "x" } }], () => 0), "pertanyaan"); // tanpa metrik tidak dihitung
+});
+
+check("pickHookStyle: exclude dilewati; kalau semua terkecualikan, pengecualian diabaikan", () => {
+  assert.strictEqual(pickHookStyle(hookHist(), () => 0.9, ["kontras"]), "angka");
+  assert.strictEqual(pickHookStyle(hookHist(), () => 0.1, ["pertanyaan"]), "angka"); // explore juga tanpa yang dikecualikan
+  assert.strictEqual(pickHookStyle([], () => 0, ["pertanyaan", "angka"]), "kontras");
+  assert.strictEqual(pickHookStyle(hookHist(), () => 0.9, ["pertanyaan", "angka", "kontras", "pernyataan"]), "kontras");
+});
+
+check("missStreak: data besar & lowData, hitung nilai <= baseline sebelumnya berturut-turut dari yang terbaru", () => {
+  const seq = (...scores) => scores.map((s, i) => measured(300 - i * 24, s));
+  assert.strictEqual(missStreak([]), 0);
+  assert.strictEqual(missStreak(seq(30)), 0); // tanpa pembanding
+  assert.strictEqual(missStreak(seq(30, 20, 10)), 2); // 10 < 20, 20 < 30
+  assert.strictEqual(missStreak(seq(10, 20, 10, 5)), 2); // 5 < 10, 10 < 20, lalu 20 > 10 berhenti
+  assert.strictEqual(missStreak(seq(50, 60, 40, 40)), 2); // sama dengan baseline = tidak naik
+  assert.strictEqual(missStreak(seq(30, 20, 10, 40)), 0); // terbaru naik
+  assert.strictEqual(missStreak(seq(30, 20, 25, 10)), 1);
+  // lowData (< 5): baseline = rata-rata 3 terakhir (dibulatkan); tetap dihitung
+  assert.strictEqual(missStreak(seq(1, 2, 1, 0)), 2); // 1 <= round(1.5)=2, 0 <= round(1.33)=1, lalu 2 > 1 berhenti
+  assert.strictEqual(missStreak(seq(1, 1, 1)), 2); // sama = tidak naik
+  assert.strictEqual(missStreak(seq(0, 3, 0)), 1); // 0 <= round(1.5)=2; 3 > 0 berhenti
+  // entri tanpa metrik / error dilewati; pakai reach kalau ada
+  const mixed = [measured(300, 30), { date: ago(280), metrics: { error: "x" } }, { date: ago(270) }, measured(250, 20), measured(200, 10)];
+  assert.strictEqual(missStreak(mixed), 2);
+  assert.strictEqual(missStreak([withReach(300, 1, 300), withReach(250, 99, 200), withReach(200, 99, 100)]), 2);
+  assert.strictEqual(missStreak([withReach(300, 1, 300), withReach(250, 99, 200), withReach(200, 99, 100)], "score"), 1); // score: 99 = 99 tidak naik, 99 > 1 berhenti
+});
+
+check("escalation: aktif di streak >= 2, kecualikan format & gaya hook 2 posting terakhir; tidak aktif -> tanpa pengecualian", () => {
+  const h = [
+    measured(300, 30, { format: "F-A", hookStyle: "kontras" }),
+    measured(250, 20, { format: "F-B", caption: "Kenapa harga naik?" }), // hook dihitung dari caption (entri lama)
+    measured(200, 10, { format: "F-C", hookStyle: "angka" }),
+  ];
+  assert.deepStrictEqual(escalation(h), { streak: 2, escalated: true, excludeFormats: ["F-B", "F-C"], excludeHooks: ["pertanyaan", "angka"] });
+  assert.deepStrictEqual(escalation(h.slice(0, 2)), { streak: 1, escalated: false, excludeFormats: [], excludeHooks: [] });
+  assert.deepStrictEqual(escalation([]), { streak: 0, escalated: false, excludeFormats: [], excludeHooks: [] });
+  // dipakai oleh pemilih: hasil tidak pernah memuat yang dikecualikan
+  const e = escalation([...historyWith(), measured(100, 4, { format: nameOf(CAPTION_FORMATS[0]), hookStyle: "pertanyaan" }), measured(90, 3, { format: nameOf(CAPTION_FORMATS[1]), hookStyle: "angka" })]);
+  assert.strictEqual(e.escalated, true);
+  for (const r of [0, 0.1, 0.5, 0.9, 0.99]) {
+    assert.ok(!e.excludeFormats.includes(nameOf(pickFormat(historyWith(), () => r, e.excludeFormats))));
+    assert.ok(!e.excludeHooks.includes(pickHookStyle(hookHist(), () => r, e.excludeHooks)));
+  }
+});
+
+check("pickFormat: exclude opsional; semua terkecualikan -> diabaikan; tanpa exclude perilaku lama", () => {
+  const all = CAPTION_FORMATS.map(nameOf);
+  assert.strictEqual(pickFormat(historyWith(), () => 0.9), CAPTION_FORMATS[2]);
+  assert.strictEqual(pickFormat(historyWith(), () => 0.9, [nameOf(CAPTION_FORMATS[2])]), CAPTION_FORMATS[0]); // terbaik berikutnya (seri -> awal)
+  assert.strictEqual(pickFormat(historyWith(), () => 0.9, all), CAPTION_FORMATS[2]);
+  assert.strictEqual(pickFormat(historyWith([4]), () => 0.99, [nameOf(CAPTION_FORMATS[4])]), CAPTION_FORMATS[2]); // yang belum teruji tapi dikecualikan
+  assert.strictEqual(pickFormat([], () => 0, [nameOf(CAPTION_FORMATS[0])]), CAPTION_FORMATS[1]);
+});
+
+check("learnPromptContext: gaya hook selalu ada; kategori topik, jenis gambar terbaik & eskalasi hanya bila relevan", () => {
+  const polos = learnPromptContext([], { topic: "Berita A", hook: "pertanyaan", streak: 0 });
+  assert.match(polos, /^Gunakan gaya hook: pertanyaan - .*tanda tanya/);
+  assert.doesNotMatch(polos, /Kategori topik|jenis gambar|ESKALASI/);
+  assert.match(learnPromptContext([], { topic: "x", hook: "angka" }), /gaya hook: angka - .*angka/);
+  const ctx = learnPromptContext(learnHist, { topic: "Harga Avanza naik", hook: "kontras", streak: 2 });
+  assert.match(ctx, /ESKALASI: 2 hari terakhir skor engagement tidak naik[\s\S]*berubah jelas/);
+  assert.match(ctx, /Gunakan gaya hook: kontras - .*vs/);
+  assert.match(ctx, /Kategori topik hari ini: harga\./);
+  assert.match(ctx, /utamakan jenis gambar interior/);
+  assert.ok(ctx.indexOf("ESKALASI") < ctx.indexOf("Gunakan gaya hook"));
+  assert.doesNotMatch(ctx, /"scores"|"candidates"/); // jangan mengacaukan routing prompt di mock
+});
+
+check("learnReportLines, escalationLine & learningSummary", () => {
+  assert.deepStrictEqual(learnReportLines([]), []);
+  const lines = learnReportLines(learnHist);
+  assert.strictEqual(lines[0], "🧠 Terbaik sejauh ini: topik tips, hook angka, gambar interior");
+  assert.match(lines[1], /^🕒 Jam posting dengan skor engagement rata-rata tertinggi: 07:00 \(60; hanya informasi, jadwal tidak diubah\)$/);
+  assert.strictEqual(lines.length, 2);
+  assert.deepStrictEqual(learnReportLines([measured(100, 5, { hookStyle: "angka" }), measured(50, 5, { hookStyle: "angka" })]), ["🧠 Terbaik sejauh ini: hook angka"]);
+  assert.strictEqual(escalationLine(3, "OPINI TAJAM", "kontras"), "⚠️ 3 hari tidak naik, ganti pendekatan: format OPINI TAJAM, hook kontras");
+  assert.strictEqual(escalationLine(1, "X", "y"), null);
+  assert.deepStrictEqual(learningSummary(learnHist), { best: { topicCategory: "tips", hookStyle: "angka", imageType: "interior" }, streak: 1 });
+  assert.deepStrictEqual(learningSummary([]), { best: { topicCategory: null, hookStyle: null, imageType: null }, streak: 0 });
+});
+
 // --- Unit: quality gate ---
 
 check("parseCandidates: JSON dibungkus teks/markdown, keyword array, kandidat rusak dilewati, maks 3", () => {
@@ -432,6 +639,18 @@ try {
     assert.strictEqual(h[0].qualityScore, 9);
     assert.strictEqual(h[0].kpi, undefined); // belum ada baseline
     assert.ok(!r.routes.includes("telegram"));
+    // atribut belajar tersimpan
+    assert.strictEqual(h[0].topicCategory, "lainnya");
+    assert.strictEqual(h[0].hookStyle, "pernyataan"); // "Halo otomotif"
+    assert.strictEqual(h[0].imageType, "kendaraan");
+    assert.strictEqual(h[0].imageKeywords, "electric SUV, charging station");
+    assert.ok(Number.isInteger(h[0].hour) && h[0].hour >= 0 && h[0].hour <= 23);
+    assert.strictEqual(h[0].escalated, undefined);
+    // tanpa data: prompt tetap valid (instruksi format JSON utuh) + instruksi gaya hook, tanpa KPI/eskalasi
+    const gen = JSON.parse(r.calls.find((c) => c.route === "ai:gen").body).messages.at(-1).content;
+    assert.match(gen, /Gunakan gaya hook: (pertanyaan|angka|kontras|pernyataan) - /);
+    assert.doesNotMatch(gen, /TARGET HARI INI|DATA MASIH KECIL|ESKALASI|Kategori topik|jenis gambar/);
+    assert.match(gen, /Format yang dipakai kali ini -> [\s\S]*Balas HANYA dalam format JSON/);
   });
 
   check("e2e: run kedua tidak mengulang topik & foto yang sama", () => {
@@ -594,6 +813,10 @@ try {
     assert.deepStrictEqual(h.at(-1).kpiMetrics, { reach: null, score: h.at(-1).kpi }); // belum ada reach
     assert.strictEqual(h.at(-1).caption, "Halo otomotif");
     assert.strictEqual(h[0].kpi, undefined); // entri lama tetap jalan
+    // 1 posting tidak naik (belum 2): tanpa eskalasi
+    assert.doesNotMatch(text, /⚠️/);
+    assert.doesNotMatch(gen, /ESKALASI/);
+    assert.strictEqual(h.at(-1).escalated, undefined);
   });
 
   check("e2e: laporan Telegram gagal -> posting tetap jalan", () => {
@@ -742,6 +965,40 @@ try {
     assert.deepStrictEqual(last.kpi, { metric: "reach", baseline: 300, target: 301, stretch: 375, lowData: false });
     assert.deepStrictEqual(last.kpiMetrics.reach, last.kpi);
     assert.deepStrictEqual(last.kpiMetrics.score, { metric: "score", baseline: 2, target: 3, stretch: 3, lowData: true }); // round((2+3+1)/3)
+  });
+
+  check("e2e: 2 posting berturut-turut tidak naik -> eskalasi: format/hook baru, prompt ganti pendekatan, laporan memuat ⚠️, escalated tersimpan", () => {
+    const old = (d) => new Date(Date.now() - d * 86_400_000).toISOString();
+    const [fa, fb, fc] = CAPTION_FORMATS.map(nameOf);
+    writeFileSync(HISTORY, JSON.stringify([
+      { date: old(6), topic: "Tips servis mobil", format: fa, hookStyle: "angka", photoId: "e1", postId: "5_1", caption: "3 tips servis", metrics: { score: 30 } },
+      { date: old(4), topic: "Tips hemat BBM", format: fb, hookStyle: "pertanyaan", photoId: "e2", postId: "5_2", caption: "Boros BBM?", metrics: { score: 20 } },
+      { date: old(2), topic: "Harga Avanza turun", format: fc, hookStyle: "angka", photoId: "e3", postId: "5_3", caption: "Turun 10 juta", metrics: { score: 10 } },
+    ]));
+    const r = run(
+      { ...base, "unsplash:electric SUV": { body: [photo("e9", "Eli")] }, telegram: { body: { ok: true } } },
+      { env: { TELEGRAM_BOT_TOKEN: "b", TELEGRAM_CHAT_ID: "c" } },
+    );
+    assert.strictEqual(r.code, 0, r.out);
+    const tg = r.calls.filter((c) => c.route === "telegram");
+    assert.strictEqual(tg.length, 1, "tidak ada pesan terpisah");
+    const text = new URLSearchParams(tg[0].body).get("text");
+    const m = text.match(/⚠️ 2 hari tidak naik, ganti pendekatan: format (.+), hook (\w+)/);
+    assert.ok(m, text);
+    assert.ok(![fb, fc].includes(m[1]), "format 2 posting terakhir dikecualikan");
+    assert.ok(!["pertanyaan", "angka"].includes(m[2]), "gaya hook 2 posting terakhir dikecualikan");
+    assert.match(text, /🧠 Terbaik sejauh ini: topik tips, hook angka/);
+    assert.match(text, /Kemarin: 10 \(sebelumnya 20\) ❌/);
+    const gen = JSON.parse(r.calls.find((c) => c.route === "ai:gen").body).messages.at(-1).content;
+    assert.match(gen, /ESKALASI: 2 hari terakhir skor engagement tidak naik[\s\S]*berubah jelas/);
+    assert.match(gen, new RegExp(`Gunakan gaya hook: ${m[2]} - `));
+    assert.ok(gen.includes(`Format yang dipakai kali ini -> ${CAPTION_FORMATS.find((f) => nameOf(f) === m[1])}`));
+    const last = history().at(-1);
+    assert.strictEqual(last.escalated, true);
+    assert.strictEqual(last.format, m[1]);
+    assert.ok(![fb, fc].includes(last.format));
+    assert.strictEqual(last.topicCategory, "lainnya");
+    assert.ok(r.routes.indexOf("telegram") < r.routes.indexOf("ai:gen"));
   });
 } finally {
   rmSync(dir, { recursive: true, force: true });

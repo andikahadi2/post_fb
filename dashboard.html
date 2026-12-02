@@ -204,10 +204,20 @@ function kpiRow(metric, b, primary) {
     item(`Tren ${b.trend.length} posting · rata-rata ${b.avg}`, sparkline(b.trend), el("span", { className: "sub" }, b.trend.join(" → "))));
 }
 
-function renderKpi(k) {
+// Satu baris hasil belajar: atribut terbaik (kalau sudah ada) + berapa posting berturut-turut yang tidak naik.
+function learningText(l) {
+  if (!l) return "";
+  const best = [["topik", l.best.topicCategory], ["hook", l.best.hookStyle], ["gambar", l.best.imageType]]
+    .filter(([, v]) => v).map(([label, v]) => `${label} ${v}`);
+  const parts = [best.length ? `Terbaik sejauh ini: ${best.join(", ")}` : "Belum ada atribut terbaik (butuh ≥2 posting terukur per atribut)"];
+  if (l.streak > 0) parts.push(`${l.streak} posting terakhir tidak naik${l.streak >= 2 ? " (mode eskalasi)" : ""}`);
+  return `🧠 ${parts.join(" · ")}`;
+}
+
+function renderKpi(k, learning) {
   const box = $("kpi");
   if (!k) return box.replaceChildren(el("div", { className: "sub" }, "KPI belum aktif: butuh posting dengan metrik terukur (>24 jam)."));
-  box.replaceChildren(...["reach", "score"].map((m) => kpiRow(m, k[m], k.primary === m)));
+  box.replaceChildren(...["reach", "score"].map((m) => kpiRow(m, k[m], k.primary === m)), el("div", { className: "sub" }, learningText(learning)));
 }
 
 function renderHistory(list) {
@@ -229,7 +239,7 @@ function render(s) {
   $("today").textContent = s.today;
   $("last").textContent = fmt(s.lastPost);
   $("next").textContent = fmt(s.nextRun);
-  renderKpi(s.kpi);
+  renderKpi(s.kpi, s.learning);
   renderHistory(s.history);
   $("config").replaceChildren(...Object.entries(s.config).map(([k, ok]) =>
     el("li", {}, el("code", {}, k), ok ? badge(true, "terisi") : el("span", { className: "badge" + (REQUIRED.includes(k) ? " bad" : "") }, REQUIRED.includes(k) ? "✕ kosong" : "– opsional"))));

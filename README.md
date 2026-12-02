@@ -40,6 +40,24 @@ Setiap posting, aplikasi mengecek masa berlaku token dan mengirim peringatan Tel
 Tiap posting memakai salah satu dari 5 format caption (`CAPTION_FORMATS` di `post.js`). Setiap run, posting yang sudah >24 jam diukur sekali lewat Graph API (reaksi, komentar, share, jangkauan) dan skornya disimpan di `history.json` (`metrics.score` = reaksi + 3×komentar + 5×share).
 Format dipilih berdasarkan data: format yang belum punya 2 posting terukur dicoba dulu, sesudah itu 75% memilih rata-rata skor tertinggi dan 25% acak. Dry-run tidak mengukur dan tidak mengubah history.
 
+### Atribut yang dipelajari (`learn.js`)
+Semua klasifikasi rule-based (regex/kata kunci, tanpa panggilan AI tambahan) dan fungsi murni. Tiap posting baru menyimpan di `history.json`: `topicCategory`, `hookStyle`, `imageType`, `imageKeywords`, `hour` (jam lokal posting 0-23). Entri lama tanpa field itu tetap dipakai: kategori dihitung dari `topic`, gaya hook dari `caption`, jenis gambar dari `imageKeywords` (kalau ada), jam dari `date`.
+- **Kategori topik** (`classifyTopic`, urutan prioritas): `listrik` (EV/listrik/baterai/hybrid), `harga` (harga/promo/diskon/murah/biaya/Rp/pajak), `tips` (tips/cara/perawatan/servis/hemat), `motor`, `industri` (produksi/pabrik/regulasi/penjualan/akhiri/PHK/investasi), `model` (peluncuran/meluncur/rilis/generasi baru/model baru), `lainnya`.
+- **Gaya hook** (`hookStyle`, dari baris pertama caption): `pertanyaan` (ada `?`), `angka` (ada digit), `kontras` (vs/atau/tapi/padahal/justru), `pernyataan` (selainnya).
+- **Jenis gambar** (`imageType`, dari keyword Inggris): `interior`, `showroom`, `jalan`, `bengkel`, `kendaraan` (selainnya).
+- **Statistik** (`learnStats`): rata-rata metrik utama (reach kalau ada, else score) per nilai atribut dari posting terukur. Hanya nilai dengan n ≥ 2 dianggap terpercaya; "terbaik" (`bestOf`) = terpercaya dengan rata-rata tertinggi, kosong kalau semua nol atau puncaknya seri (kategori `lainnya` tidak pernah dianggap terbaik).
+- **Dipakai saat generasi**: gaya hook hari ini dipilih dengan pola yang sama seperti format (`pickHookStyle`: yang n < 2 dicoba dulu, lalu 75% terbaik / 25% acak) dan disisipkan ke prompt beserta penjelasan singkatnya. Prompt juga memuat kategori topik hari ini dan, kalau sudah ada jenis gambar terbaik, instruksi mengutamakan jenis itu untuk `imageKeywords`. `topics.js` tidak berubah.
+- **Laporan Telegram** (hanya bila KPI aktif) memuat baris `🧠 Terbaik sejauh ini: topik X, hook Y, gambar Z` kalau ada yang terbaik.
+- **Jam posting hanya informasi**: bila ≥ 2 jam berbeda punya n ≥ 2, laporan menyebut jam dengan rata-rata tertinggi. Jadwal cron (`schedule.sh`/`schedule.ps1`), `POST_HOUR` dan `SCHEDULE_HOURS` TIDAK diubah otomatis.
+
+### Eskalasi saat tidak naik
+`missStreak` = jumlah posting terukur terakhir berturut-turut yang nilai metrik utamanya ≤ baseline posting sebelumnya (dihitung juga saat data kecil/lowData). Kalau streak ≥ 2 run itu masuk mode eskalasi:
+- format dan gaya hook yang dipakai 2 posting terakhir dikecualikan dari pemilihan (kalau semua terkecualikan, pengecualian diabaikan);
+- prompt memuat baris bahwa beberapa hari terakhir tidak naik dan pendekatan harus berubah jelas;
+- laporan Telegram hari itu memuat baris `⚠️ N hari tidak naik, ganti pendekatan: format X, hook Y` (bukan pesan terpisah);
+- entri history hari itu menyimpan `escalated: true`.
+Dashboard menampilkan satu baris ringkas di kartu KPI (atribut terbaik + streak tidak naik).
+
 ## KPI konten (hari ini lebih baik dari kemarin)
 Logika di `kpi.js` (fungsi murni). Dua metrik dihitung terpisah, masing-masing dengan baseline = nilai posting terukur terakhir yang berumur ≥24 jam ("kemarin"); tanpa baseline KPI metrik itu tidak aktif. Target minimum = baseline + 1, stretch = max(ceil(baseline × 1.25), baseline + 1).
 - **Jangkauan (reach, metrik utama)**: `metrics.reach` = `post_impressions_unique` dari `GET /{post-id}/insights`, diambil di request terpisah dari reaksi. Kalau insights gagal (izin/error), `reach: null` tapi reaksi/komentar/share tetap tersimpan dan posting tidak terganggu. Entri lama yang sudah punya skor tapi belum punya `reach` ikut di-backfill (maks 10 posting per run, terlama dulu); kalau gagal diisi `null` supaya tidak dicoba terus. Entri tanpa reach diabaikan untuk KPI reach; kalau belum ada satu pun, metrik utama jatuh ke engagement.

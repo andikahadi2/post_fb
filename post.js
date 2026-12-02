@@ -2,6 +2,7 @@ import "dotenv/config";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { trendingTopic } from "./topics.js";
 import { captionExamples, formatKpiReport, kpiByMetric, kpiTargets } from "./kpi.js";
+import { classifyTopic, escalation, escalationLine, hookStyle, imageType, learnPromptContext, learnReportLines, pickHookStyle } from "./learn.js";
 
 const DRY_RUN = process.argv.includes("--dry");
 const CATCHUP = process.argv.includes("--catchup");
@@ -192,7 +193,10 @@ async function refreshMetrics(history) {
 const formatName = (f) => f.split(":")[0];
 
 // Format yang belum cukup data (<2 posting berhasil diukur) dicoba dulu; sesudah itu 75% pilih rata-rata skor terbaik, 25% acak.
-export function pickFormat(history, rand = Math.random) {
+// exclude = nama format yang dilewati (mode eskalasi); diabaikan kalau semua format terkecualikan.
+export function pickFormat(history, rand = Math.random, exclude = []) {
+  const allowed = CAPTION_FORMATS.filter((f) => !exclude.includes(formatName(f)));
+  const pool = allowed.length ? allowed : CAPTION_FORMATS;
   const stats = new Map(CAPTION_FORMATS.map((f) => [f, { n: 0, sum: 0 }]));
   for (const h of history) {
     const f = CAPTION_FORMATS.find((x) => formatName(x) === h.format);
@@ -202,10 +206,10 @@ export function pickFormat(history, rand = Math.random) {
     }
   }
   const pick = (arr) => arr[Math.floor(rand() * arr.length)];
-  const untested = CAPTION_FORMATS.filter((f) => stats.get(f).n < 2);
+  const untested = pool.filter((f) => stats.get(f).n < 2);
   if (untested.length) return pick(untested);
-  if (rand() < 0.25) return pick(CAPTION_FORMATS);
-  return CAPTION_FORMATS.reduce((best, f) => (stats.get(f).sum / stats.get(f).n > stats.get(best).sum / stats.get(best).n ? f : best));
+  if (rand() < 0.25) return pick(pool);
+  return pool.reduce((best, f) => (stats.get(f).sum / stats.get(f).n > stats.get(best).sum / stats.get(best).n ? f : best));
 }
 
 async function findImage(imageKeywords, usedPhotoIds) {
@@ -463,10 +467,20 @@ async function main() {
   if (!DRY_RUN) {
     await checkFacebookToken();
     history = await refreshMetrics(history);
+  }
+  // Format & gaya hook dipilih sebelum laporan supaya laporan bisa menyebut pendekatan baru saat eskalasi.
+  const esc = escalation(history);
+  const format = pickFormat(history, Math.random, esc.excludeFormats);
+  const hook = pickHookStyle(history, Math.random, esc.excludeHooks);
+  const kpi = kpiTargets(history);
+  if (!DRY_RUN) {
     // Laporan KPI harian; gagal kirim tidak boleh menghalangi posting.
     try {
       const report = formatKpiReport(history);
-      if (report) await notify(report);
+      if (report) {
+        const extra = [...learnReportLines(history), esc.escalated && kpi && escalationLine(esc.streak, formatName(format), hook)];
+        await notify([report, ...extra.filter(Boolean)].join("\n"));
+      }
     } catch (err) {
       console.warn(`Laporan KPI dilewati: ${err.message}`);
     }
@@ -477,13 +491,11 @@ async function main() {
   const { topic, source, credit } = await trendingTopic(usedTopics);
   console.log(`[1/4] Topik (${source}): ${topic}`);
 
-  const format = pickFormat(history);
-  console.log(`Format caption: ${formatName(format)}`);
-  const kpi = kpiTargets(history);
+  console.log(`Format caption: ${formatName(format)}; gaya hook: ${hook}${esc.escalated ? ` (eskalasi: ${esc.streak} posting tidak naik)` : ""}`);
   if (kpi) {
     console.log(`KPI hari ini (${METRIC_WORD[kpi.metric]}${kpi.lowData ? ", data kecil: belum dinilai" : ""}): baseline ${kpi.baseline}, target minimal ${kpi.target}, stretch ${kpi.stretch}`);
   }
-  const kpiContext = kpiPromptContext(history, kpi);
+  const kpiContext = [kpiPromptContext(history, kpi), learnPromptContext(history, { topic, hook, streak: esc.streak })].filter(Boolean).join("\n\n");
   let generated;
   try {
     generated = await generateWithGate(topic, format, kpiContext);
@@ -523,6 +535,12 @@ async function main() {
     photoId: image.id,
     postId,
     caption, // caption AI saja, tanpa baris sumber/foto
+    topicCategory: classifyTopic(topic),
+    hookStyle: hookStyle(caption), // gaya hook yang benar-benar muncul di caption (bukan yang diminta)
+    imageType: imageType(imageKeywords),
+    imageKeywords,
+    hour: new Date().getHours(),
+    ...(esc.escalated && { escalated: true }),
     ...(kpi && { kpi, kpiMetrics: kpiByMetric(history) }), // kpi = metrik utama; kpiMetrics = target reach & score
     ...(qualityScore !== undefined && { qualityScore }),
   });

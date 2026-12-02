@@ -12,7 +12,7 @@ const SMALL = { reach: SMALL_REACH, score: SMALL_SCORE };
 const AVG_N = 3; // saat lowData baseline = rata-rata AVG_N posting terukur terakhir
 
 // Nilai metrik entri; null kalau belum terukur / error / tanpa reach (undefined atau null).
-const valueOf = (h, metric) => {
+export const valueOf = (h, metric) => {
   const v = h?.metrics?.[metric];
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 };
