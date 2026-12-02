@@ -14,7 +14,7 @@ Butuh Node.js 20+.
 4. `npm run post` — posting sungguhan.
 
 ## Token Facebook (tidak kedaluwarsa)
-1. Di https://developers.facebook.com buat app, tambahkan izin `pages_manage_posts` dan `pages_read_engagement`.
+1. Di https://developers.facebook.com buat app, tambahkan izin `pages_manage_posts`, `pages_read_engagement`, dan `read_insights` (untuk jangkauan).
 2. Di Graph API Explorer, generate **User token** dengan izin itu, lalu tukar jadi long-lived:
    `GET /oauth/access_token?grant_type=fb_exchange_token&client_id=APP_ID&client_secret=APP_SECRET&fb_exchange_token=USER_TOKEN`
 3. Ambil page token: `GET /me/accounts?access_token=LONG_LIVED_USER_TOKEN`. Page token dari user token long-lived **tidak kedaluwarsa**. Pakai `access_token` dan `id` halaman itu untuk `.env`.
@@ -37,8 +37,20 @@ Setiap posting, aplikasi mengecek masa berlaku token dan mengirim peringatan Tel
 - Kalau posting gagal, notifikasi Telegram dikirim (jika dikonfigurasi). Facebook tidak diulang otomatis agar tidak terjadi posting ganda.
 
 ## Belajar dari hasil posting
-Tiap posting memakai salah satu dari 5 format caption (`CAPTION_FORMATS` di `post.js`). Setiap run, posting yang sudah >24 jam diukur sekali lewat Graph API (reaksi, komentar, share) dan skornya disimpan di `history.json` (`metrics.score` = reaksi + 3×komentar + 5×share).
+Tiap posting memakai salah satu dari 5 format caption (`CAPTION_FORMATS` di `post.js`). Setiap run, posting yang sudah >24 jam diukur sekali lewat Graph API (reaksi, komentar, share, jangkauan) dan skornya disimpan di `history.json` (`metrics.score` = reaksi + 3×komentar + 5×share).
 Format dipilih berdasarkan data: format yang belum punya 2 posting terukur dicoba dulu, sesudah itu 75% memilih rata-rata skor tertinggi dan 25% acak. Dry-run tidak mengukur dan tidak mengubah history.
+
+## KPI konten (hari ini lebih baik dari kemarin)
+Logika di `kpi.js` (fungsi murni). Dua metrik dihitung terpisah, masing-masing dengan baseline = nilai posting terukur terakhir yang berumur ≥24 jam ("kemarin"); tanpa baseline KPI metrik itu tidak aktif. Target minimum = baseline + 1, stretch = max(ceil(baseline × 1.25), baseline + 1).
+- **Jangkauan (reach, metrik utama)**: `metrics.reach` = `post_impressions_unique` dari `GET /{post-id}/insights`, diambil di request terpisah dari reaksi. Kalau insights gagal (izin/error), `reach: null` tapi reaksi/komentar/share tetap tersimpan dan posting tidak terganggu. Entri lama yang sudah punya skor tapi belum punya `reach` ikut di-backfill (maks 10 posting per run, terlama dulu); kalau gagal diisi `null` supaya tidak dicoba terus. Entri tanpa reach diabaikan untuk KPI reach; kalau belum ada satu pun, metrik utama jatuh ke engagement.
+- **Engagement (score)**: `metrics.score` = reaksi + 3×komentar + 5×share.
+- **Ambang data kecil** (`SMALL_REACH = 50`, `SMALL_SCORE = 5` di `kpi.js`): kalau nilai kemarin di bawah ambang, metrik itu ditandai `lowData`: baseline/target dihitung dari rata-rata 3 posting terukur terakhir (dibulatkan), dan posting dinilai `lowdata` ("belum dinilai": tidak dihukum maupun dihargai). Di atas ambang, baseline = nilai kemarin saja. Posting dinilai `stretch` / `met` / `missed` / `lowdata` terhadap posting terukur sebelumnya.
+- Tiap posting baru menyimpan `caption` (caption AI saja), `kpi` (metrik utama: {metric, baseline, target, stretch, lowData}), `kpiMetrics` ({reach, score}) dan `qualityScore` di `history.json`; entri lama tanpa field itu tetap dipakai.
+- Prompt AI memuat target hari ini (metrik utama), maks 2 caption terbaik (contoh) dan 1 terendah (hindari), kalau datanya ada; contoh ber-nilai 0 diabaikan. Saat data kecil prompt tidak memberi target angka, tetapi meminta fokus memperbaiki hook dan pertanyaan dua kubu.
+- Quality gate: AI membuat 3 kandidat caption, satu panggilan lagi menilai (1-10), skor tertinggi dipakai. Kalau gagal/tidak valid, turun ke alur 1 caption lalu caption cadangan; posting tidak pernah gagal karena gate.
+- Tiap run (bukan dry run) setelah pengukuran metrik, laporan KPI (jangkauan dan engagement berdampingan: kemarin vs sebelumnya, tren 7 posting, target hari ini, catatan "data masih kecil, belum dinilai") dikirim ke Telegram kalau dikonfigurasi dan KPI aktif.
+- Dashboard menampilkan kartu KPI untuk kedua metrik (jangkauan utama; kemarin, target minimum/stretch, status, tren, badge "data kecil").
+- Izin untuk insights: token Page butuh `pages_read_engagement` dan `read_insights` (tambahkan di app Meta sebelum membuat token). Tanpa izin itu reach tetap `null` dan KPI memakai engagement.
 
 ## Test
 `npm test` (unit parser + end-to-end dengan fetch palsu).
