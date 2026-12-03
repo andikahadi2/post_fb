@@ -142,6 +142,11 @@ async function fetchReach(postId) {
     url.searchParams.set("access_token", pageToken);
     const res = await request("Facebook insights", url, { retries: 1 });
     const data = await res.json();
+    // Error izin/token itu masalah konfigurasi: reach dibiarkan kosong (undefined) supaya dicoba lagi di run berikutnya, bukan null permanen.
+    if (PERMISSION_ERROR_CODES.has(data.error?.code)) {
+      console.warn(`Jangkauan ${postId} dilewati, izin/token Facebook belum cukup: ${data.error.message}`);
+      return undefined;
+    }
     if (!res.ok || data.error) throw new Error(data.error?.message || `HTTP ${res.status}`);
     const value = data.data?.[0]?.values?.[0]?.value;
     return typeof value === "number" && Number.isFinite(value) ? value : null;

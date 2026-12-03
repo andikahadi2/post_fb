@@ -898,6 +898,23 @@ try {
     assert.deepStrictEqual([h2[0].metrics.score, h2[1].metrics.score], [1, 1]);
   });
 
+  check("e2e: insights ditolak karena izin (code 10) -> reach tidak ditandai null permanen, dicoba lagi di run berikutnya", () => {
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString();
+    writeFileSync(HISTORY, JSON.stringify([{ date: old, topic: "Izin1", photoId: "z1", postId: "7_1" }]));
+    const m = { body: { reactions: { summary: { total_count: 2 } }, comments: { summary: { total_count: 0 } }, shares: { count: 0 } } };
+    const r = run({ ...base, metrics: m, insights: { status: 400, body: { error: { code: 10, message: "perlu izin" } } } });
+    assert.strictEqual(r.code, 0, r.out);
+    assert.match(r.out, /izin\/token Facebook belum cukup/);
+    assert.ok(r.routes.includes("fb"), "posting tetap jalan");
+    const h = history();
+    assert.strictEqual(h[0].metrics.score, 2);
+    assert.strictEqual(h[0].metrics.reach, undefined, "reach tetap kosong, bukan null");
+
+    const again = run({ ...base, insights: INSIGHTS_OK });
+    assert.strictEqual(again.code, 0, again.out);
+    assert.strictEqual(history()[0].metrics.reach, 345);
+  });
+
   check("e2e: backfill reach entri lama (maks METRICS_PER_RUN per run); gagal -> null dan tidak dicoba lagi", () => {
     const old = (d) => new Date(Date.now() - d * 86_400_000).toISOString();
     const entry = (i, metrics, d = 5) => ({ date: old(d), topic: `T${i}`, photoId: `b${i}`, postId: `3_${i}`, ...(metrics && { metrics }) });
