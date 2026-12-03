@@ -3,6 +3,8 @@ import "dotenv/config";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { kpiSummary } from "./kpi.js";
+import { learningSummary } from "./learn.js";
 
 const ROOT = import.meta.dirname;
 const PORT = Number(process.env.DASHBOARD_PORT || 3000);
@@ -52,6 +54,8 @@ export async function readStatus(now = new Date()) {
     nextRun: nextRun(now),
     lastRun: log.lastRun,
     log: log.tail,
+    kpi: kpiSummary(history, now), // null kalau belum ada posting terukur >24 jam
+    learning: learningSummary(history), // {best: {topicCategory, hookStyle, imageType}, streak}
     history: history.slice(-50).reverse(),
     config: Object.fromEntries(ENV_KEYS.map((k) => [k, Boolean(process.env[k])])),
   };

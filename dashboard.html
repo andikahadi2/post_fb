@@ -52,6 +52,15 @@
   .stat .label { color: hsl(var(--muted-foreground)); font-size: 13px; }
   .stat .value { font-size: 24px; font-weight: 700; letter-spacing: -.02em; margin-top: 4px; font-variant-numeric: tabular-nums; }
   .stat .value.sm { font-size: 16px; padding-top: 6px; }
+  .kpi { margin-bottom: 12px; }
+  .kpi > .body { display: grid; gap: 16px; }
+  .kpi .krow { display: flex; flex-wrap: wrap; gap: 8px 32px; align-items: center; }
+  .kpi .k { display: grid; gap: 2px; }
+  .kpi .k b { font-size: 20px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .kpi svg { display: block; }
+  .kpi polyline { fill: none; stroke: hsl(var(--primary)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .kpi circle { fill: hsl(var(--primary)); }
+  .badge.warn { color: hsl(var(--warn)); background: hsl(var(--warn-bg)); border-color: transparent; }
   .main { grid-template-columns: 2fr 1fr; align-items: start; margin-top: 12px; }
   .alert { display: flex; gap: 10px; padding: 12px 16px; border-radius: var(--radius); border: 1px solid; margin-bottom: 12px; }
   .alert b { display: block; }
@@ -101,6 +110,11 @@
     <div class="card stat"><div class="label">Jadwal berikutnya</div><div class="value sm" id="next"><div class="skel" style="width:110px"></div></div></div>
   </section>
 
+  <section class="card kpi" aria-labelledby="h-kpi">
+    <h2 id="h-kpi">KPI konten · hari ini harus lebih baik dari kemarin</h2>
+    <div class="body" id="kpi"><div class="skel" style="width:160px"></div></div>
+  </section>
+
   <div class="grid main">
     <section class="card" aria-labelledby="h-hist">
       <h2 id="h-hist">Riwayat posting</h2>
@@ -143,6 +157,69 @@ function renderStatus(s) {
   box.replaceChildren(el("div", { className: `alert ${cls}` }, el("div", {}, el("b", {}, title), el("span", {}, msg))));
 }
 
+const KPI_STATUS = {
+  stretch: ["ok", "✓ Stretch tercapai"], met: ["ok", "✓ Target tercapai"], missed: ["bad", "✕ Di bawah target"],
+  lowdata: ["warn", "Belum dinilai"],
+};
+const KPI_METRIC = { reach: ["Jangkauan", "Jangkauan"], score: ["Engagement", "Skor"] };
+
+// Sparkline SVG sederhana dari nilai terukur (dibuat lewat DOM, bukan innerHTML).
+function sparkline(scores) {
+  const W = 120, H = 32, P = 3, ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("width", W);
+  svg.setAttribute("height", H);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `Tren: ${scores.join(", ")}`);
+  const max = Math.max(...scores), min = Math.min(...scores);
+  const pts = scores.map((v, i) => [
+    scores.length === 1 ? W / 2 : P + (i * (W - 2 * P)) / (scores.length - 1),
+    max === min ? H / 2 : H - P - ((v - min) / (max - min)) * (H - 2 * P),
+  ]);
+  const line = document.createElementNS(ns, "polyline");
+  line.setAttribute("points", pts.map((p) => p.join(",")).join(" "));
+  const dot = document.createElementNS(ns, "circle");
+  dot.setAttribute("cx", pts.at(-1)[0]);
+  dot.setAttribute("cy", pts.at(-1)[1]);
+  dot.setAttribute("r", 3);
+  svg.append(line, dot);
+  return svg;
+}
+
+// Satu baris per metrik; metrik utama (reach kalau ada) diberi tanda.
+function kpiRow(metric, b, primary) {
+  const [title, word] = KPI_METRIC[metric];
+  const head = el("div", { className: "k" }, el("b", {}, title), el("span", { className: "sub" }, primary ? "metrik utama" : "pendamping"));
+  if (!b) return el("div", { className: "krow" }, head, el("span", { className: "sub" }, "Belum ada data."));
+  const item = (label, ...kids) => el("div", { className: "k" }, el("span", { className: "label sub" }, label), ...kids);
+  const [cls, text] = KPI_STATUS[b.last.status] ?? ["", "— (belum ada pembanding)"];
+  return el("div", { className: "krow" },
+    head,
+    item(`${word} kemarin`, el("b", {}, String(b.last.value))),
+    item("Status terakhir", el("span", { className: `badge ${cls}` }, text)),
+    item(b.lowData ? "Target indikatif (rata-rata 3 terakhir)" : "Target minimum", el("b", {}, String(b.target))),
+    item("Target stretch", el("b", {}, String(b.stretch))),
+    ...(b.lowData ? [item("Data", el("span", { className: "badge warn" }, "data kecil"))] : []),
+    item(`Tren ${b.trend.length} posting · rata-rata ${b.avg}`, sparkline(b.trend), el("span", { className: "sub" }, b.trend.join(" → "))));
+}
+
+// Satu baris hasil belajar: atribut terbaik (kalau sudah ada) + berapa posting berturut-turut yang tidak naik.
+function learningText(l) {
+  if (!l) return "";
+  const best = [["topik", l.best.topicCategory], ["hook", l.best.hookStyle], ["gambar", l.best.imageType]]
+    .filter(([, v]) => v).map(([label, v]) => `${label} ${v}`);
+  const parts = [best.length ? `Terbaik sejauh ini: ${best.join(", ")}` : "Belum ada atribut terbaik (butuh ≥2 posting terukur per atribut)"];
+  if (l.streak > 0) parts.push(`${l.streak} posting terakhir tidak naik${l.streak >= 2 ? " (mode eskalasi)" : ""}`);
+  return `🧠 ${parts.join(" · ")}`;
+}
+
+function renderKpi(k, learning) {
+  const box = $("kpi");
+  if (!k) return box.replaceChildren(el("div", { className: "sub" }, "KPI belum aktif: butuh posting dengan metrik terukur (>24 jam)."));
+  box.replaceChildren(...["reach", "score"].map((m) => kpiRow(m, k[m], k.primary === m)), el("div", { className: "sub" }, learningText(learning)));
+}
+
 function renderHistory(list) {
   if (!list.length) return $("history").replaceChildren(el("div", { className: "empty" }, "Belum ada posting."));
   const rows = list.map((h) => el("tr", {},
@@ -162,6 +239,7 @@ function render(s) {
   $("today").textContent = s.today;
   $("last").textContent = fmt(s.lastPost);
   $("next").textContent = fmt(s.nextRun);
+  renderKpi(s.kpi, s.learning);
   renderHistory(s.history);
   $("config").replaceChildren(...Object.entries(s.config).map(([k, ok]) =>
     el("li", {}, el("code", {}, k), ok ? badge(true, "terisi") : el("span", { className: "badge" + (REQUIRED.includes(k) ? " bad" : "") }, REQUIRED.includes(k) ? "✕ kosong" : "– opsional"))));
