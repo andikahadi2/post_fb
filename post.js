@@ -129,6 +129,7 @@ const saveHistory = (history, entry) => writeHistory([...history, entry]);
 
 const METRICS_MIN_AGE_MS = 24 * 3_600_000;
 const METRICS_PER_RUN = 10;
+const PERMISSION_ERROR_CODES = new Set([10, 102, 190, 200, 283]);
 // Komentar dan share lebih berharga bagi algoritma Facebook daripada reaksi.
 export const engagementScore = ({ reactions, comments, shares }) => reactions + 3 * comments + 5 * shares;
 
@@ -172,6 +173,11 @@ async function refreshMetrics(history) {
       url.searchParams.set("access_token", pageToken);
       const res = await request("Facebook metrik", url, { retries: 1 });
       const data = await res.json();
+      // Error izin/token itu masalah konfigurasi, bukan masalah posting ini: jangan ditandai permanen, coba lagi di run berikutnya.
+      if (PERMISSION_ERROR_CODES.has(data.error?.code)) {
+        console.warn(`Metrik dilewati, izin/token Facebook belum cukup: ${data.error.message}`);
+        break;
+      }
       if (!res.ok || data.error) {
         entry.metrics = { error: data.error?.message || `HTTP ${res.status}` }; // jangan dicoba terus (mis. posting dihapus)
         continue;
